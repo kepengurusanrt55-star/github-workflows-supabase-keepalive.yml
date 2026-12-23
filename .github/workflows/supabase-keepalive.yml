@@ -1,0 +1,59 @@
+# Simpan file ini di repo GitHub Anda: .github/workflows/supabase-keepalive.yml
+# Otomatis mem-ping Supabase Master & semua klien aktif tiap 3 hari (gratis)
+name: Supabase Keep-Alive Ping
+
+on:
+  schedule:
+    - cron: '0 2 */3 * *' # Tiap 3 hari jam 09:00 WIB
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase Master & Semua Klien Aktif
+        env:
+          MASTER_URL: ${{ secrets.MASTER_SUPABASE_URL }}
+          MASTER_KEY: ${{ secrets.MASTER_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "${MASTER_URL}" ] || [ -z "${MASTER_KEY}" ]; then
+            echo "ERROR: Secret MASTER_SUPABASE_URL atau MASTER_SUPABASE_ANON_KEY belum diisi di GitHub Secrets."
+            exit 1
+          fi
+
+          BASE_MASTER="${MASTER_URL%/}"
+          AUTH_ARGS=(-H "apikey: ${MASTER_KEY}")
+          if [[ "${MASTER_KEY}" == eyJ* ]]; then
+            AUTH_ARGS+=(-H "Authorization: Bearer ${MASTER_KEY}")
+          fi
+
+          echo "Ping Supabase Master..."
+          MASTER_CODE=$(curl -s -o clients.json -w "%{http_code}" \
+            "${BASE_MASTER}/rest/v1/direktori_koperasi?select=kode_koperasi,supabase_url,supabase_anon_key&is_active=eq.true" \
+            "${AUTH_ARGS[@]}")
+          echo "Master HTTP: ${MASTER_CODE}"
+          if [ "${MASTER_CODE}" != "200" ]; then
+            echo "Isi respons Master:"
+            cat clients.json
+            exit 1
+          fi
+
+          jq -c '.[]' clients.json | while read -r row; do
+            KODE=$(echo "$row" | jq -r '.kode_koperasi')
+            URL=$(echo "$row" | jq -r '.supabase_url' | sed 's:/*$::')
+            KEY=$(echo "$row" | jq -r '.supabase_anon_key')
+            if [[ "$URL" == https://* ]] && [ -n "$KEY" ]; then
+              CLIENT_ARGS=(-H "apikey: ${KEY}")
+              if [[ "$KEY" == eyJ* ]]; then
+                CLIENT_ARGS+=(-H "Authorization: Bearer ${KEY}")
+              fi
+              CODE=$(curl -s -o /tmp/resp.txt -w "%{http_code}" \
+                "${URL}/rest/v1/profiles?select=id&limit=1" \
+                "${CLIENT_ARGS[@]}" || echo "000")
+              echo "Klien ${KODE} -> HTTP ${CODE}"
+              if [ "${CODE}" = "401" ]; then
+                echo "  Detail 401: $(cat /tmp/resp.txt)"
+              fi
+            fi
+          done
+          echo "Selesai!"
